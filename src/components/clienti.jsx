@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from "react";
-import FattureCliente from "./FattureCliente";
+import { useState, useEffect, useRef, useCallback } from "react";
+import SchedaCliente from "./SchedaCliente";
+import VerificheMese, { BadgeScadenza } from "./VerificheMese";
 
 import { db } from "../firebase";
 import {
@@ -14,7 +15,6 @@ import {
 } from "firebase/firestore";
 
 import ModuloIntervento from "./ModuloIntervento";
-import Storico from "./Storico";
 
 
 
@@ -247,34 +247,42 @@ export default function Clienti() {
   const [capLoading, setCapLoading] = useState(false);
   const [editCapLoading, setEditCapLoading] = useState(false);
   const [moduloCliente, setModuloCliente] = useState(null); // ← QUI, dentro il componente
-  const [storicoCliente, setStoricoCliente] = useState(null);
+  const [schedaTab, setSchedaTab] = useState("dati");
   const capTimerRef = useRef(null);
   const editCapTimerRef = useRef(null);
   const [pivaVerificate, setPivaVerificate] = useState(new Set());
- const [fattureCliente, setFattureCliente] = useState(null);
- const [conteggiFatture, setConteggiFatture] = useState({});
+  const [conteggiFatture, setConteggiFatture] = useState({});
+  const [scadenzeVP, setScadenzeVP] = useState({}); // piva -> ultima Scadenza VP (YYYY-MM-DD)
 
+
+  const caricaVerifiche = useCallback(async () => {
+    try {
+      const snap = await getDocs(collection(db, "storico_interventi"));
+      const piva = new Set();
+      const ultime = {}; // piva -> { iso, salvato } dell'intervento salvato più di recente
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const tipo = (data.tipoIntervento || "").toLowerCase();
+        if (tipo.includes("verifica periodica") || tipo.includes("attivazione e verifica")) {
+          if (data.pivaCliente) piva.add(data.pivaCliente);
+        }
+        const scad = data.dati?.vp?.scadenzaVP;
+        if (data.pivaCliente && scad) {
+          const salvato = String(data.dataSalvataggio || "");
+          const prec = ultime[data.pivaCliente];
+          if (!prec || salvato > prec.salvato) ultime[data.pivaCliente] = { iso: scad, salvato };
+        }
+      });
+      setPivaVerificate(piva);
+      setScadenzeVP(Object.fromEntries(Object.entries(ultime).map(([k, v]) => [k, v.iso])));
+    } catch (e) {
+      console.error("Errore carica verifiche:", e);
+    }
+  }, []);
 
   useEffect(() => {
-    async function caricaVerifiche() {
-      try {
-        const snap = await getDocs(collection(db, "storico_interventi"));
-        const piva = new Set();
-        snap.docs.forEach(d => {
-          const data = d.data();
-          console.log("tipoIntervento:", data.tipoIntervento, "piva:", data.pivaCliente);
-          const tipo = (data.tipoIntervento || "").toLowerCase();
-          if (tipo.includes("verifica periodica") || tipo.includes("attivazione e verifica")) {
-            if (data.pivaCliente) piva.add(data.pivaCliente);
-          }
-        });
-        setPivaVerificate(piva);
-      } catch (e) {
-        console.error("Errore carica verifiche:", e);
-      }
-    }
     caricaVerifiche();
-  }, []);
+  }, [caricaVerifiche]);
 
 
   const emptyForm = {
@@ -444,6 +452,8 @@ export default function Clienti() {
       await deleteDoc(doc(db, "clienti", clienteId));
       setClienti((prev) => prev.filter((_, i) => i !== deleteModal.idx));
       setDeleteModal({ open: false, idx: -1, nome: "" });
+      setModalOpen(false);
+      setEditIdx(-1);
       showToast("Cliente eliminato", "error");
     } catch (e) {
       console.error("Errore eliminazione cliente:", e);
@@ -454,14 +464,31 @@ export default function Clienti() {
 
 
 
-  function openEdit(idx) {
+  // Apre la scheda del cliente (tab: "dati" | "interventi" | "fatture")
+  function openEdit(idx, tabIniziale = "dati") {
     setEditIdx(idx);
     const c = clienti[idx];
     setEditForm({
       ...c,
       dataInserimento: c.dataInserimento ? c.dataInserimento.split("T")[0] : new Date().toISOString().split("T")[0],
     });
+    setSchedaTab(tabIniziale);
     setModalOpen(true);
+  }
+
+  // Chiude la scheda e aggiorna il badge fatture del cliente
+  async function chiudiScheda() {
+    const c = clienti[editIdx];
+    setModalOpen(false);
+    setEditIdx(-1);
+    caricaVerifiche();
+    if (!c) return;
+    try {
+      const snap = await getDocs(collection(db, "clienti", c.id, "fatture"));
+      setConteggiFatture((prev) => ({ ...prev, [c.id]: snap.size }));
+    } catch (e) {
+      console.error("Errore aggiornamento badge fatture:", e);
+    }
   }
 
 
@@ -483,8 +510,7 @@ export default function Clienti() {
       const clienteId = clienti[editIdx].id;
       await updateDoc(doc(db, "clienti", clienteId), aggiornato);
       setClienti((prev) => prev.map((c, i) => (i === editIdx ? { id: clienteId, ...aggiornato } : c)));
-      setModalOpen(false);
-      setEditIdx(-1);
+      chiudiScheda();
       showToast("Modifiche salvate");
     } catch (e) {
       console.error("Errore modifica cliente:", e);
@@ -535,6 +561,12 @@ export default function Clienti() {
       {/* Tab Lista */}
       {tab === "lista" && (
         <div>
+          <VerificheMese
+            clienti={clienti}
+            scadenze={scadenzeVP}
+            onApriScheda={(c) => openEdit(clienti.indexOf(c), "interventi")}
+            onModulo={(c) => setModuloCliente(c)}
+          />
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: 8 }}>
             <span style={{ background: "#f5f5f5", border: "0.5px solid #e0e0e0", borderRadius: 99, padding: "2px 10px", fontSize: 12, color: "#666" }}>
               {filtered.length} / {clienti.length} client{clienti.length === 1 ? "e" : "i"}
@@ -567,7 +599,7 @@ export default function Clienti() {
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr>
-                  {["Azienda", "P. IVA", "Indirizzo", "CAP", "Città","Provincia", "Modello cassa", "Matricola", "Link", "Note", "Inserito il", ""].map((h) => (
+                  {["Azienda", "Indirizzo", "Cassa", "Scadenza VP", "Note", "Inserito il", ""].map((h) => (
                     <th key={h} style={{
                       textAlign: "left", padding: "8px 10px", fontSize: 11,
                       fontWeight: 500, color: "#888", textTransform: "uppercase",
@@ -579,86 +611,73 @@ export default function Clienti() {
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={11} style={{ textAlign: "center", padding: "2.5rem", color: "#aaa", fontSize: 14 }}>
+                    <td colSpan={7} style={{ textAlign: "center", padding: "2.5rem", color: "#aaa", fontSize: 14 }}>
                       {clienti.length ? "Nessun risultato trovato." : "Nessun cliente inserito. Clicca \"+ Nuovo cliente\" per iniziare."}
                     </td>
                   </tr>
                 ) : (
                   filtered.map((c) => {
                     const realIdx = clienti.indexOf(c);
+                    const nFatture = conteggiFatture[c.id] || 0;
+                    const sub = { fontSize: 11, color: "#888", marginTop: 2 };
                     return (
-                      <tr key={realIdx} style={{
-  
-  background: pivaVerificate.has(c.piva) ? "#edfaf4" : "transparent",
-  borderBottom: "2px solid black",
-}}>
-                        <td style={{ padding: "9px 10px", fontWeight: 500 }}>{esc(c.azienda)}</td>
-                        <td style={{ padding: "9px 10px", fontWeight: 500 }}>{esc(c.piva)}</td>
-                        <td style={{ padding: "9px 10px", color: c.indirizzo ? "#111" : "#ccc" }}>{esc(c.indirizzo) || "—"}</td>
-                        <td style={{ padding: "9px 10px", color: c.cap ? "#111" : "#ccc" }}>{esc(c.cap) || "—"}</td>
-                        <td style={{ padding: "9px 10px", color: c.citta ? "#111" : "#ccc" }}>{esc(c.citta) || "—"}</td>
-                        <td style={{ padding:"9px 10px", color:c.provincia?"#111":"#ccc" }}>{esc(c.provincia)||"—"}</td>
-                        <td style={{ padding: "9px 10px", color: c.modello ? "#111" : "#ccc" }}>{esc(c.modello) || "—"}</td>
-                        <td style={{ padding: "9px 10px", color: c.matricola ? "#111" : "#ccc" }}>{esc(c.matricola) || "—"}</td>
-                        <td style={{ padding: "9px 10px" }}>
-                          {c.link
-                            ? <a href={c.link} target="_blank" rel="noreferrer" style={{ color: "#185fa5", fontSize: 12 }}>Apri link</a>
-                            : <span style={{ color: "#ccc", fontSize: 12 }}>—</span>}
+                      <tr key={c.id || realIdx} style={{
+                        background: pivaVerificate.has(c.piva) ? "#edfaf4" : "transparent",
+                        borderBottom: "0.5px solid #e0e0e0",
+                      }}>
+                        <td style={{ padding: "10px", verticalAlign: "top" }}>
+                          <div style={{ fontWeight: 600, color: "#111" }}>{esc(c.azienda)}</div>
+                          <div style={sub}>P.IVA {esc(c.piva) || "—"}</div>
                         </td>
-                        <td style={{ padding: "9px 10px", color: c.note ? "#111" : "#ccc", maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <td style={{ padding: "10px", verticalAlign: "top" }}>
+                          <div style={{ color: c.indirizzo ? "#111" : "#ccc" }}>{esc(c.indirizzo) || "—"}</div>
+                          <div style={sub}>
+                            {[c.cap, c.citta].filter(Boolean).join(" ")}{c.provincia ? ` (${c.provincia})` : ""}
+                          </div>
+                        </td>
+                        <td style={{ padding: "10px", verticalAlign: "top" }}>
+                          <div style={{ color: c.modello ? "#111" : "#ccc" }}>{esc(c.modello) || "—"}</div>
+                          <div style={sub}>
+                            {esc(c.matricola)}
+                            {c.link && (
+                              <>
+                                {c.matricola ? " · " : ""}
+                                <a href={c.link} target="_blank" rel="noreferrer" style={{ color: "#185fa5" }}>Apri link</a>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                        <td style={{ padding: "10px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                          <BadgeScadenza iso={scadenzeVP[c.piva]} />
+                        </td>
+                        <td style={{ padding: "10px", verticalAlign: "top", color: c.note ? "#111" : "#ccc", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {esc(c.note) || "—"}
                         </td>
-                        <td style={{ padding: "9px 10px", fontWeight: 500, whiteSpace: "nowrap" }}>
+                        <td style={{ padding: "10px", verticalAlign: "top", fontWeight: 500, whiteSpace: "nowrap" }}>
                           {fmtDate(c.dataInserimento)}
                         </td>
-                        <td style={{ padding: "9px 10px" }}>
-                          {/* ← Tutti i bottoni in un unico div */}
-                          <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                            <button onClick={() => openEdit(realIdx)} style={btnIconStyle()}>✏️ Modifica</button>
-                            <button onClick={() => setDeleteModal({ open: true, idx: realIdx, nome: c.azienda })} style={btnIconStyle()}>
-                              🗑️ Elimina
+                        <td style={{ padding: "10px", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <button
+                              onClick={() => openEdit(realIdx)}
+                              title="Apri la scheda del cliente"
+                              style={{ padding: "6px 12px", borderRadius: 8, fontSize: 12, cursor: "pointer", background: "#111", color: "#fff", border: "none", fontWeight: 500 }}
+                            >
+                              Apri scheda
                             </button>
                             <button
                               onClick={() => setModuloCliente(c)}
-                              title="Apri modulo intervento"
-                              style={btnIconStyle()}
+                              title="Nuovo modulo intervento"
+                              style={{ padding: "6px 12px", borderRadius: 8, fontSize: 12, cursor: "pointer", background: "transparent", color: "#185fa5", border: "0.5px solid #b5d4f4", fontWeight: 500 }}
                             >
                               📄 Modulo
                             </button>
-                            <button
-                              onClick={() => setStoricoCliente(c)}
-                              title="Storico interventi"
-                              style={btnIconStyle()}
-                            >
-                              📋 Storico
+                          </div>
+                          <div style={{ display: "flex", gap: 2, marginTop: 4 }}>
+                            <button onClick={() => openEdit(realIdx, "interventi")} style={{ ...btnIconStyle(), fontSize: 11, padding: "2px 6px" }}>📋 Interventi</button>
+                            <button onClick={() => openEdit(realIdx, "fatture")} style={{ ...btnIconStyle(), fontSize: 11, padding: "2px 6px" }}>
+                              🧾 Fatture{nFatture > 0 ? ` (${nFatture})` : ""}
                             </button>
-
-                            <button
-  onClick={() => setFattureCliente(c)}
-  title="Fatture cliente"
-  style={{ ...btnIconStyle(), position: "relative" }}
->
-  🧾 Fatture
-  {conteggiFatture[c.id] > 0 && (
-    <span style={{
-      position: "absolute",
-      top: -4, right: -4,
-      minWidth: 16, height: 16,
-      background: "#185fa5",
-      color: "#fff",
-      fontSize: 10,
-      fontWeight: 600,
-      borderRadius: 99,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      padding: "0 4px",
-      lineHeight: 1,
-    }}>
-      {conteggiFatture[c.id]}
-    </span>
-  )}
-</button>
                           </div>
                         </td>
                       </tr>
@@ -688,26 +707,37 @@ export default function Clienti() {
         </div>
       )}
 
-      {/* Modal Modifica */}
-      {modalOpen && (
-        <div onClick={(e) => { if (e.target === e.currentTarget) setModalOpen(false); }} style={overlayStyle}>
-          <div style={{ ...cardStyle, width: "100%", maxWidth: 560, margin: "1rem", maxHeight: "90vh", overflowY: "auto" }}>
-            <div style={{ ...formTitleStyle, display: "flex", alignItems: "center", gap: 8 }}>
-              Modifica cliente
-              <span style={{ fontSize: 11, background: "#faeeda", color: "#854f0b", padding: "2px 8px", borderRadius: 99 }}>in modifica</span>
+      {/* Scheda cliente: Dati · Interventi · Fatture */}
+      {modalOpen && editIdx >= 0 && clienti[editIdx] && (
+        <SchedaCliente
+          key={clienti[editIdx].id}
+          cliente={clienti[editIdx]}
+          tabIniziale={schedaTab}
+          badgeFatture={conteggiFatture[clienti[editIdx].id] || 0}
+          onClose={chiudiScheda}
+          datiContent={
+            <div>
+              <FormGrid
+                form={editForm} setForm={setEditForm}
+                onCittaChange={(val) => handleCittaChange(val, true)}
+                onFetchCap={() => fetchCap(editForm.citta, true)}
+                capLoading={editCapLoading}
+              />
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: "1rem", paddingTop: "1rem", borderTop: "0.5px solid #e0e0e0" }}>
+                <button
+                  onClick={() => setDeleteModal({ open: true, idx: editIdx, nome: clienti[editIdx].azienda })}
+                  style={{ ...btnSecondary, color: "#e24b4a", border: "0.5px solid #f7c1c1" }}
+                >
+                  🗑 Elimina cliente
+                </button>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={chiudiScheda} style={btnSecondary}>Annulla</button>
+                  <button onClick={handleSaveEdit} style={btnPrimary}>Salva modifiche</button>
+                </div>
+              </div>
             </div>
-            <FormGrid
-              form={editForm} setForm={setEditForm}
-              onCittaChange={(val) => handleCittaChange(val, true)}
-              onFetchCap={() => fetchCap(editForm.citta, true)}
-              capLoading={editCapLoading}
-            />
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: "1rem", paddingTop: "1rem", borderTop: "0.5px solid #e0e0e0" }}>
-              <button onClick={() => setModalOpen(false)} style={btnSecondary}>Annulla</button>
-              <button onClick={handleSaveEdit} style={btnPrimary}>Salva modifiche</button>
-            </div>
-          </div>
-        </div>
+          }
+        />
       )}
 
       {/* Modal Eliminazione */}
@@ -735,33 +765,9 @@ export default function Clienti() {
       {moduloCliente && (
         <ModuloIntervento
           cliente={moduloCliente}
-          onClose={() => setModuloCliente(null)}
+          onClose={() => { setModuloCliente(null); caricaVerifiche(); }}
         />
       )}
-
-      {/* Storico Interventi — appare quando si clicca 📋 */}
-      {storicoCliente && (
-        <Storico
-          cliente={storicoCliente}
-          onClose={() => setStoricoCliente(null)}
-        />
-      )}
-
-{fattureCliente && (
-  <FattureCliente
-    cliente={fattureCliente}
-    onClose={async () => {
-      // Aggiorna conteggio badge per questo cliente
-      try {
-        const snap = await getDocs(collection(db, "clienti", fattureCliente.id, "fatture"));
-        setConteggiFatture((prev) => ({ ...prev, [fattureCliente.id]: snap.size }));
-      } catch (e) {}
-      setFattureCliente(null);
-    }}
-  />
-)}
-
-
 
       {/* Toast */}
       {toast && (

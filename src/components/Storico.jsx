@@ -192,7 +192,7 @@ function SezDettaglio({ children }) {
 }
 
 // ===== COMPONENTE PRINCIPALE =====
-export default function Storico({ cliente, onClose }) {
+export default function Storico({ cliente, onClose, embedded = false }) {
   const [interventi, setInterventi] = useState([]);
   const [espanso, setEspanso] = useState(null); // id dell'intervento espanso
   const [riaperto, setRiaperto] = useState(null); // intervento da riaprire in sola lettura
@@ -254,15 +254,15 @@ export default function Storico({ cliente, onClose }) {
     <>
       {/* Overlay */}
       <div
-        style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 200, display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", padding: "1rem" }}
-        onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+        style={embedded ? {} : { position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 200, display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", padding: "1rem" }}
+        onClick={e => { if (!embedded && e.target === e.currentTarget) onClose(); }}
       >
         <div
-          style={{ background: "#fff", borderRadius: 12, width: "100%", maxWidth: 820, margin: "1rem auto", boxShadow: "0 8px 32px rgba(0,0,0,0.18)" }}
+          style={embedded ? {} : { background: "#fff", borderRadius: 12, width: "100%", maxWidth: 820, margin: "1rem auto", boxShadow: "0 8px 32px rgba(0,0,0,0.18)" }}
           onClick={e => e.stopPropagation()}
         >
           {/* Header */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "1rem 1.5rem", borderBottom: "0.5px solid #e0e0e0", borderRadius: "12px 12px 0 0" }}>
+          <div style={{ display: embedded ? "none" : "flex", alignItems: "center", justifyContent: "space-between", padding: "1rem 1.5rem", borderBottom: "0.5px solid #e0e0e0", borderRadius: "12px 12px 0 0" }}>
             <div>
               <div style={{ fontSize: 15, fontWeight: 600 }}>📋 Storico Interventi</div>
               <div style={{ fontSize: 12, color: "#888" }}>{cliente?.azienda}{cliente?.citta ? " — " + cliente.citta : ""}</div>
@@ -276,7 +276,7 @@ export default function Storico({ cliente, onClose }) {
           </div>
 
           {/* Lista */}
-          <div style={{ padding: "1rem 1.5rem", maxHeight: "75vh", overflowY: "auto" }}>
+          <div style={embedded ? { padding: 0 } : { padding: "1rem 1.5rem", maxHeight: "75vh", overflowY: "auto" }}>
             {interventi.length === 0 ? (
               <div style={{ textAlign: "center", padding: "3rem 1rem", color: "#aaa", fontSize: 14 }}>
                 <div style={{ fontSize: 36, marginBottom: 12 }}>📂</div>
